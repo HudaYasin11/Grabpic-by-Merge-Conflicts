@@ -1,4 +1,4 @@
-"""Run at docker build time so the demo needs no network."""
+"""Pre-download the InsightFace model so runtime needs no network."""
 from insightface.app import FaceAnalysis
 
 if __name__ == "__main__":

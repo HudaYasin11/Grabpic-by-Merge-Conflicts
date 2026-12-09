@@ -4,16 +4,23 @@ Ingest a folder of event photos, detect every face, store embeddings in PostgreS
 user upload a selfie to get back the photos they likely appear in. Hackathon prototype for a **consented**
 sample dataset. Face matching is probabilistic; see [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
-**Stack:** Python 3.11, FastAPI, InsightFace `buffalo_l` (SCRFD + ArcFace 512-d, ONNX CPU), PostgreSQL 16 + pgvector (HNSW, cosine),
-SQLAlchemy 2 + Alembic, Docker Compose, pytest.
+**Stack:** Python 3.11, FastAPI, InsightFace `buffalo_l` (SCRFD + ArcFace 512-d, ONNX CPU), PostgreSQL + pgvector (HNSW, cosine),
+SQLAlchemy 2 + Alembic, pytest.
 
 ## 60-second quickstart
+Requires Python 3.11 and a PostgreSQL database with the `pgvector` extension enabled (e.g. Supabase or local PostgreSQL).
+
 ```bash
-cp .env.example .env
+python -m venv .venv
+# Linux/macOS: source .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+cp .env.example .env                  # configure DATABASE_URL and PHOTOS_DIR
 # put consented .jpg/.png photos in sample_data/photos/
-docker compose up --build            # builds image (downloads model once), runs migrations, serves :8000
-curl -X POST localhost:8000/ingest   # or: make ingest
-open http://localhost:8000           # selfie UI;  Swagger at /docs
+alembic upgrade head                  # apply database schema
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+curl -X POST http://localhost:8000/ingest
+open http://localhost:8000            # selfie UI; Swagger at /docs
 ```
 
 ## Endpoints
@@ -36,7 +43,7 @@ Import `docs/grabpic.postman_collection.json` into Postman (variable `{{baseUrl}
 2. Upload a **known** person's selfie at `/` -> `matched`, photo grid with confidence.
 3. Upload a **stranger's** selfie (or a landscape) -> `no_match` / `no_face_detected`.
 4. Take `face_id` from step 2 -> `GET /faces/{id}/images`.
-5. Prove many-to-many in SQL (`make psql`):
+5. Prove many-to-many in SQL (via `psql "$DATABASE_URL"` or your Postgres client):
 ```sql
 -- one identity -> many images
 SELECT f.identity_id, count(DISTINCT imf.image_id) AS images
@@ -45,7 +52,7 @@ FROM faces f JOIN image_faces imf ON imf.face_id = f.id GROUP BY 1 ORDER BY 2 DE
 SELECT imf.image_id, count(DISTINCT f.identity_id) AS people
 FROM faces f JOIN image_faces imf ON imf.face_id = f.id GROUP BY 1 ORDER BY 2 DESC LIMIT 5;
 ```
-6. `docker compose restart` -> data persists (named volume).
+6. Restart `uvicorn` -> data persists in PostgreSQL.
 
 ## Config (env vars)
 | Var | Default | Meaning |
@@ -61,7 +68,7 @@ FROM faces f JOIN image_faces imf ON imf.face_id = f.id GROUP BY 1 ORDER BY 2 DE
 Thresholds are starting points. Calibrate with `make evaluate` (needs `sample_data/ground_truth.csv`, see `sample_data/README.md`).
 
 ## Tests
-`make test` (Docker) or locally with a pgvector Postgres: `TEST_DATABASE_URL=... pytest -q`.
+With a PostgreSQL + `pgvector` database available: `TEST_DATABASE_URL=... pytest -q` (or `make test`).
 Tests use a deterministic fake face engine, so the model is not needed. 25 tests cover idempotency, corrupt files,
 multi-face images, many-to-many, thresholds and boundaries, aggregation, selfie edge cases, 404/413/422, delete.
 

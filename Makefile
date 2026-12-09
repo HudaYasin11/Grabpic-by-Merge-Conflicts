@@ -1,16 +1,13 @@
-.PHONY: up down ingest test evaluate psql reset
-up:
-	docker compose up --build -d
-down:
-	docker compose down
+.PHONY: migrate run ingest test evaluate download-models
+migrate:
+	alembic upgrade head
+run:
+	alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000
 ingest:
-	curl -s -X POST localhost:8000/ingest | python -m json.tool
+	curl -s -X POST http://localhost:8000/ingest | python -m json.tool
 test:
-	docker compose up -d db
-	docker compose run --rm -e TEST_DATABASE_URL=postgresql+psycopg://grabpic:grabpic@db:5432/grabpic_test api pytest -q
+	pytest -q
 evaluate:
-	docker compose exec api python -m scripts.evaluate
-psql:
-	docker compose exec db psql -U grabpic grabpic
-reset:
-	docker compose down -v
+	python -m scripts.evaluate
+download-models:
+	python scripts/download_models.py
