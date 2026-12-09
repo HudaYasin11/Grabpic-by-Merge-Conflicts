@@ -1,0 +1,35 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: grabpic
+      POSTGRES_PASSWORD: grabpic
+      POSTGRES_DB: grabpic
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U grabpic -d grabpic"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://grabpic:grabpic@db:5432/grabpic
+      PHOTOS_DIR: /app/sample_data/photos
+      MATCH_THRESHOLD: ${MATCH_THRESHOLD:-0.40}
+      CLUSTER_THRESHOLD: ${CLUSTER_THRESHOLD:-0.50}
+    volumes:
+      - ./sample_data:/app/sample_data:ro
+      - ./docs:/app/docs
+    ports:
+      - "8000:8000"
+
+volumes:
+  pgdata:

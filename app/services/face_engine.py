@@ -1,0 +1,68 @@
+"""InsightFace wrapper. Everything else depends only on `get_engine()` so tests can swap it."""
+import io
+import logging
+from dataclasses import dataclass
+from functools import lru_cache
+
+import numpy as np
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+from app.core.config import get_settings
+
+log = logging.getLogger("grabpic.engine")
+
+
+class InvalidImageError(ValueError):
+    """Bytes could not be decoded as an image."""
+
+
+@dataclass
+class DetectedFace:
+    bbox: tuple[float, float, float, float]
+    det_score: float
+    embedding: np.ndarray  # L2-normalised float32[512]
+    face_px: float         # min(width, height) of the bbox
+
+
+@dataclass
+class AnalysisResult:
+    width: int
+    height: int
+    faces: list[DetectedFace]
+
+
+class FaceEngine:
+    def __init__(self) -> None:
+        from insightface.app import FaceAnalysis
+
+        s = get_settings()
+        self._app = FaceAnalysis(name=s.model_name, providers=["CPUExecutionProvider"])
+        self._app.prepare(ctx_id=-1, det_size=(s.det_size, s.det_size))
+        self.loaded = True
+        log.info("InsightFace model %s loaded", s.model_name)
+
+    def analyze(self, data: bytes) -> AnalysisResult:
+        try:
+            img = Image.open(io.BytesIO(data))
+            img = ImageOps.exif_transpose(img).convert("RGB")
+        except (UnidentifiedImageError, OSError, ValueError) as exc:
+            raise InvalidImageError("File is not a decodable image") from exc
+        width, height = img.size
+        bgr = np.asarray(img)[:, :, ::-1].copy()
+        faces = []
+        for f in self._app.get(bgr):
+            x1, y1, x2, y2 = (float(v) for v in f.bbox)
+            faces.append(
+                DetectedFace(
+                    bbox=(x1, y1, x2, y2),
+                    det_score=float(f.det_score),
+                    embedding=np.asarray(f.normed_embedding, dtype=np.float32),
+                    face_px=min(x2 - x1, y2 - y1),
+                )
+            )
+        return AnalysisResult(width, height, faces)
+
+
+@lru_cache
+def get_engine() -> FaceEngine:
+    return FaceEngine()
