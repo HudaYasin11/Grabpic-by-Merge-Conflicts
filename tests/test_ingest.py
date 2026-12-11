@@ -58,6 +58,13 @@ def test_low_score_faces_are_not_stored(client, db, photos):
     assert counts(db) == (1, 0, 0)
 
 
+def test_small_faces_below_min_face_px_are_not_stored(client, db, photos):
+    write(photos, "tiny.jpg", photo({"person": "a", "px": 20}))
+    client.post("/ingest")
+    assert counts(db) == (1, 0, 0)
+    assert db.execute(select(Image)).scalar_one().status == "no_faces"
+
+
 def test_many_to_many(client, db, photos):
     seed(photos)
     client.post("/ingest")

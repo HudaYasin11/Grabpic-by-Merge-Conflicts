@@ -7,6 +7,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
+from app.core.config import get_settings
+from app.core.security import rate_limiter
 from app.db.models import Base
 from app.db.session import get_db
 from app.main import app
@@ -65,5 +67,9 @@ def client(db_engine, db, photos):
     app.dependency_overrides[get_db] = _db
     app.dependency_overrides[get_engine] = lambda: FakeEngine()
     app.dependency_overrides[get_storage] = lambda: LocalStorage(str(photos))
+    rate_limiter.reset()
+    get_settings.cache_clear()
     yield TestClient(app)
     app.dependency_overrides.clear()
+    rate_limiter.reset()
+    get_settings.cache_clear()

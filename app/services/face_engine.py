@@ -33,6 +33,17 @@ class AnalysisResult:
 
 class FaceEngine:
     def __init__(self) -> None:
+        import sys
+        import types
+
+        try:
+            from insightface.thirdparty.face3d.mesh.cython import mesh_core_cython  # noqa: F401
+        except ImportError:
+            # mesh_core_cython is only used by 3D mask rendering, not FaceAnalysis
+            sys.modules.setdefault(
+                "insightface.thirdparty.face3d.mesh.cython.mesh_core_cython",
+                types.ModuleType("insightface.thirdparty.face3d.mesh.cython.mesh_core_cython"),
+            )
         from insightface.app import FaceAnalysis
 
         s = get_settings()

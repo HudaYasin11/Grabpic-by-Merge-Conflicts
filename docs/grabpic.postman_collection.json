@@ -19,6 +19,14 @@
     {
       "key": "imageId",
       "value": ""
+    },
+    {
+      "key": "eventId",
+      "value": "default"
+    },
+    {
+      "key": "adminApiKey",
+      "value": ""
     }
   ],
   "item": [
@@ -213,7 +221,12 @@
       "name": "Delete face",
       "request": {
         "method": "DELETE",
-        "header": [],
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{adminApiKey}}"
+          }
+        ],
         "url": {
           "raw": "{{baseUrl}}/faces/{{faceId}}",
           "host": [
@@ -223,6 +236,48 @@
             "faces",
             "{{faceId}}"
           ]
+        }
+      }
+    },
+    {
+      "name": "Events",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/events",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "events"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Export ZIP",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/images/export",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "images",
+            "export"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_id\": \"{{eventId}}\",\n  \"image_ids\": [\"{{imageId}}\"]\n}"
         }
       }
     }
