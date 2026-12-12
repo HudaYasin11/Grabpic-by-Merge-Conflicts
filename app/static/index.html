@@ -445,23 +445,51 @@ $('driveBtn').addEventListener('click', async () => {
   if (!url) return sayIngest('Paste a Google Drive folder, image, or ZIP link first.', '#e74c3c');
   const evId = currentEventId();
   $('driveBtn').disabled = true;
-  sayIngest(`Fetching from Google Drive and ingesting into "${evId}"...`);
+  sayIngest(`Scanning Google Drive link for "${evId}"...`);
   try {
-    const r = await fetch('/ingest/drive', {
+    const startRes = await fetch('/ingest/drive/start', {
       method: 'POST',
       headers: adminHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ url, event_id: evId }),
     });
-    const body = await r.json();
-    if (!r.ok) return sayIngest(body.detail || 'Google Drive import failed', '#e74c3c');
-    await loadEvents();
-    sayIngest(
-      `Imported into "${evId}": ${body.new} new, ${body.skipped} skipped, ` +
-      `${body.faces_detected} face(s), ${body.identities} identity/ies` +
-      (body.skipped_non_images ? `, ${body.skipped_non_images} video/non-image file(s) ignored` : '') +
-      (body.failed ? `, ${body.failed} failed` : ''),
-      body.failed ? '#e67e22' : '#2ecc71'
-    );
+    const startBody = await startRes.json();
+    if (!startRes.ok) return sayIngest(startBody.detail || 'Google Drive import failed', '#e74c3c');
+
+    const jobId = startBody.job_id;
+    while (true) {
+      await new Promise(r => setTimeout(r, 1200));
+      const pollRes = await fetch(`/ingest/jobs/${jobId}`, { headers: adminHeaders() });
+      const job = await pollRes.json();
+      if (!pollRes.ok) return sayIngest(job.detail || 'Failed checking Drive job status', '#e74c3c');
+
+      if (job.status === 'running') {
+        const skippedNote = job.skipped_non_images ? ` (ignored ${job.skipped_non_images} video/non-image file(s))` : '';
+        if (job.total_files > 0) {
+          const cur = job.current_file ? `: ${job.current_file}` : '';
+          sayIngest(
+            `Importing into "${evId}"${skippedNote}: ${job.processed_files} / ${job.total_files}${cur} ` +
+            `(${job.new} new, ${job.skipped} skipped, ${job.faces_detected} face(s))`
+          );
+        } else {
+          sayIngest(`Scanning Google Drive folder for "${evId}"...`);
+        }
+        continue;
+      }
+
+      if (job.status === 'failed') {
+        return sayIngest(job.error || 'Google Drive import failed', '#e74c3c');
+      }
+
+      await loadEvents();
+      sayIngest(
+        `Imported into "${evId}": ${job.new} new, ${job.skipped} skipped, ` +
+        `${job.faces_detected} face(s), ${job.identities} identity/ies` +
+        (job.skipped_non_images ? `, ${job.skipped_non_images} video/non-image file(s) ignored` : '') +
+        (job.failed ? `, ${job.failed} failed` : ''),
+        job.failed ? '#e67e22' : '#2ecc71'
+      );
+      break;
+    }
   } catch (e) {
     sayIngest('Network error: ' + e.message, '#e74c3c');
   } finally {

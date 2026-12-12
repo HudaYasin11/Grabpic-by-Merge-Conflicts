@@ -1,3 +1,4 @@
+import gc
 import hashlib
 import io
 import logging
@@ -198,16 +199,21 @@ def ingest_items(
     items: Iterable[tuple[str, bytes]],
     settings: Settings | None = None,
     event_id: str = "default",
+    on_progress=None,
 ) -> IngestStats:
     """Persist uploaded/imported image bytes into storage and ingest them into `event_id`."""
     settings = settings or get_settings()
     stats = IngestStats(event_id=event_id)
     t0 = time.time()
-    for rel, data in items:
+    for idx, (rel, data) in enumerate(items, start=1):
+        if on_progress is not None:
+            on_progress(idx, rel, stats)
         _ingest_image_bytes(
             db, engine, event_id, rel, data, settings, stats,
             storage=storage, write_to_storage=True,
         )
+        del data
+        gc.collect()
     stats.identities = db.execute(
         select(func.count(func.distinct(Face.identity_id))).where(Face.event_id == event_id)
     ).scalar_one()

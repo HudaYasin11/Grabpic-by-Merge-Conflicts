@@ -133,3 +133,41 @@ def test_upload_ingest_and_drive_ingest_endpoints(client, photos, monkeypatch):
     assert dr.status_code == 200 and dr.json()["new"] == 1 and dr.json()["identities"] == 2
     assert dr.json()["skipped_non_images"] == 2
     assert (photos / "gala" / "drive_bob.jpg").exists()
+
+    # Streaming async Drive job endpoint + polling
+    import time
+    from app.services.drive_ingest import DriveFetchPlan
+
+    monkeypatch.setattr(
+        ingest_api,
+        "plan_drive_fetch",
+        lambda url, api_key="", max_files=200: DriveFetchPlan(
+            kind="folder",
+            target_id="1AbCdEfGhIjKlMnOp",
+            entries=[("1FileCarol12345", "drive_carol.jpg")],
+            skipped_non_images=1,
+        ),
+    )
+    monkeypatch.setattr(
+        ingest_api,
+        "iter_drive_plan",
+        lambda plan, api_key="", max_file_bytes=20 * 1024 * 1024: iter(
+            [("drive_carol.jpg", photo({"person": "carol"}))]
+        ),
+    )
+    start_res = client.post(
+        "/ingest/drive/start",
+        json={"url": "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp", "event_id": "gala"},
+    )
+    assert start_res.status_code == 202
+    job_id = start_res.json()["job_id"]
+    final = None
+    for _ in range(30):
+        poll = client.get(f"/ingest/jobs/{job_id}")
+        assert poll.status_code == 200
+        final = poll.json()
+        if final["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert final is not None and final["status"] == "completed"
+    assert final["new"] == 1 and final["skipped_non_images"] == 1 and final["identities"] == 3

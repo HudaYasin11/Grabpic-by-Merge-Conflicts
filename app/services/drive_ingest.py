@@ -4,7 +4,7 @@ from collections import deque
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Iterator, Literal
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -287,6 +287,70 @@ def _list_folder_entries(
     return entries, skipped_non_images
 
 
+@dataclass
+class DriveFetchPlan:
+    kind: Literal["folder", "file"]
+    target_id: str
+    entries: list[tuple[str, str]]
+    skipped_non_images: int = 0
+
+
+def plan_drive_fetch(
+    url: str,
+    api_key: str = "",
+    max_files: int = 200,
+    client: httpx.Client | None = None,
+) -> DriveFetchPlan:
+    """Resolve a Drive folder/file URL into sorted candidate entries without downloading file bytes."""
+    kind, target_id = parse_drive_url(url)
+    if kind == "file":
+        return DriveFetchPlan(kind="file", target_id=target_id, entries=[(target_id, "")], skipped_non_images=0)
+
+    owns_client = client is None
+    http = client or httpx.Client(timeout=30.0, follow_redirects=True)
+    try:
+        entries, skipped_non_images = _list_folder_entries(http, target_id, api_key=api_key, max_files=max_files)
+        if not entries:
+            extra = f" (ignored {skipped_non_images} video/non-image file(s))" if skipped_non_images else ""
+            raise DriveImportError(
+                f"No .jpg, .jpeg, .png, or .zip files found in this Google Drive folder{extra}."
+            )
+        return DriveFetchPlan(kind="folder", target_id=target_id, entries=entries, skipped_non_images=skipped_non_images)
+    finally:
+        if owns_client:
+            http.close()
+
+
+def iter_drive_plan(
+    plan: DriveFetchPlan,
+    api_key: str = "",
+    max_file_bytes: int = 20 * 1024 * 1024,
+    client: httpx.Client | None = None,
+) -> Iterator[tuple[str, bytes]]:
+    """Yield one (filename, bytes) item at a time so large folders never buffer all images in RAM."""
+    owns_client = client is None
+    http = client or httpx.Client(timeout=30.0, follow_redirects=True)
+    try:
+        if plan.kind == "file":
+            try:
+                name, data = _download_drive_file(http, plan.target_id, None, max_file_bytes * 10, api_key=api_key)
+            except _SkipNonImage as exc:
+                raise DriveImportError(f"Drive link is not an image or ZIP archive ({exc}).") from exc
+            yield (name, data)
+            return
+
+        for fid, rel in plan.entries:
+            limit = max_file_bytes * 10 if rel.lower().endswith(".zip") else max_file_bytes
+            try:
+                dl_name, data = _download_drive_file(http, fid, rel, limit, api_key=api_key)
+                yield (dl_name, data)
+            except _SkipNonImage:
+                plan.skipped_non_images += 1
+    finally:
+        if owns_client:
+            http.close()
+
+
 def fetch_drive_bundle(
     url: str,
     api_key: str = "",
@@ -295,36 +359,10 @@ def fetch_drive_bundle(
     client: httpx.Client | None = None,
 ) -> DriveFetchResult:
     """Fetch sorted images (or ZIP archives) from a public Google Drive folder/file URL, skipping videos."""
-    kind, target_id = parse_drive_url(url)
-    owns_client = client is None
-    http = client or httpx.Client(timeout=30.0, follow_redirects=True)
-    try:
-        if kind == "file":
-            try:
-                name, data = _download_drive_file(http, target_id, None, max_file_bytes * 10, api_key=api_key)
-            except _SkipNonImage as exc:
-                raise DriveImportError(f"Drive link is not an image or ZIP archive ({exc}).") from exc
-            return DriveFetchResult(items=[(name, data)], skipped_non_images=0)
-
-        entries, skipped_non_images = _list_folder_entries(http, target_id, api_key=api_key, max_files=max_files)
-        if not entries:
-            extra = f" (ignored {skipped_non_images} video/non-image file(s))" if skipped_non_images else ""
-            raise DriveImportError(
-                f"No .jpg, .jpeg, .png, or .zip files found in this Google Drive folder{extra}."
-            )
-        items: list[tuple[str, bytes]] = []
-        for fid, rel in entries:
-            limit = max_file_bytes * 10 if rel.lower().endswith(".zip") else max_file_bytes
-            try:
-                dl_name, data = _download_drive_file(http, fid, rel, limit, api_key=api_key)
-                items.append((dl_name, data))
-            except _SkipNonImage:
-                skipped_non_images += 1
-        items.sort(key=lambda item: item[0].lower())
-        return DriveFetchResult(items=items, skipped_non_images=skipped_non_images)
-    finally:
-        if owns_client:
-            http.close()
+    plan = plan_drive_fetch(url, api_key=api_key, max_files=max_files, client=client)
+    items = list(iter_drive_plan(plan, api_key=api_key, max_file_bytes=max_file_bytes, client=client))
+    items.sort(key=lambda item: item[0].lower())
+    return DriveFetchResult(items=items, skipped_non_images=plan.skipped_non_images)
 
 
 def fetch_drive_items(

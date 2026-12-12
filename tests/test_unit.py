@@ -20,7 +20,15 @@ from app.core.security import (
 )
 from app.main import app
 from app.services.cluster import _exact_constrained_cluster, _scalable_constrained_cluster
-from app.services.drive_ingest import DriveImportError, fetch_drive_bundle, fetch_drive_items, parse_drive_url
+from app.services.drive_ingest import (
+    DriveImportError,
+    fetch_drive_bundle,
+    fetch_drive_items,
+    iter_drive_plan,
+    parse_drive_url,
+    plan_drive_fetch,
+)
+from app.services.face_engine import _downscale_for_inference
 from app.services.ingest import sanitize_rel_path, unpack_uploaded_items
 from app.storage.local import LocalStorage
 from tests.fake_engine import person_vec, vec_with_cos
@@ -118,6 +126,7 @@ def test_app_openapi_and_ui_routes_without_db():
         paths = r_api.json()["paths"]
         assert "/images/export" in paths and "/events" in paths
         assert "/ingest/upload" in paths and "/ingest/drive" in paths
+        assert "/ingest/drive/start" in paths and "/ingest/jobs/{job_id}" in paths
 
 
 def test_unpack_uploaded_items_and_zip_slip_guard():
@@ -232,3 +241,24 @@ def test_default_20mb_upload_limit():
     big_16mb = b"\xff\xd8\xff" + b"0" * (16 * 1024 * 1024)
     items = unpack_uploaded_items([("large_photo.jpg", big_16mb)], s.max_upload_mb * 1024 * 1024, s.max_ingest_files)
     assert len(items) == 1 and len(items[0][1]) == len(big_16mb)
+
+
+def test_downscale_for_inference_and_streaming_plan():
+    from PIL import Image as PILImage
+
+    big = PILImage.new("RGB", (4000, 3000))
+    scaled, scale = _downscale_for_inference(big, 1280)
+    assert scaled.size == (1280, 960)
+    assert round(1280 / scale) == 4000 and round(960 / scale) == 3000
+
+    html = '<a href="https://drive.google.com/file/d/1FileA123456789/view"><div class="flip-entry-title">a.jpg</div></a>'
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "embeddedfolderview" in str(request.url):
+            return httpx.Response(200, text=html, headers={"content-type": "text/html"})
+        return httpx.Response(200, content=b"img-bytes", headers={"content-type": "image/jpeg"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        plan = plan_drive_fetch("https://drive.google.com/drive/folders/1FolderId12345", client=client)
+        assert plan.entries == [("1FileA123456789", "a.jpg")]
+        gen = iter_drive_plan(plan, client=client)
+        assert list(gen) == [("a.jpg", b"img-bytes")]

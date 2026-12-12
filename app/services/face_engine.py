@@ -31,6 +31,17 @@ class AnalysisResult:
     faces: list[DetectedFace]
 
 
+def _downscale_for_inference(img: Image.Image, max_dim: int) -> tuple[Image.Image, float]:
+    """Resize oversized photos before numpy conversion to cap RAM on small containers."""
+    w, h = img.size
+    longest = max(w, h)
+    if longest <= max_dim:
+        return img, 1.0
+    scale = max_dim / float(longest)
+    new_size = (max(1, round(w * scale)), max(1, round(h * scale)))
+    return img.resize(new_size, Image.Resampling.BILINEAR), scale
+
+
 class FaceEngine:
     def __init__(self) -> None:
         import sys
@@ -47,6 +58,7 @@ class FaceEngine:
         from insightface.app import FaceAnalysis
 
         s = get_settings()
+        self._det_size = s.det_size
         self._app = FaceAnalysis(
             name=s.model_name,
             allowed_modules=["detection", "recognition"],
@@ -63,10 +75,17 @@ class FaceEngine:
         except (UnidentifiedImageError, OSError, ValueError) as exc:
             raise InvalidImageError("File is not a decodable image") from exc
         width, height = img.size
-        bgr = np.asarray(img)[:, :, ::-1].copy()
+        max_dim = max(self._det_size, 1280)
+        work_img, scale = _downscale_for_inference(img, max_dim)
+        if work_img is not img:
+            img.close()
+        bgr = np.asarray(work_img)[:, :, ::-1].copy()
+        work_img.close()
+
+        inv = 1.0 / scale
         faces = []
         for f in self._app.get(bgr):
-            x1, y1, x2, y2 = (float(v) for v in f.bbox)
+            x1, y1, x2, y2 = (float(v) * inv for v in f.bbox)
             faces.append(
                 DetectedFace(
                     bbox=(x1, y1, x2, y2),
@@ -75,6 +94,7 @@ class FaceEngine:
                     face_px=min(x2 - x1, y2 - y1),
                 )
             )
+        del bgr
         return AnalysisResult(width, height, faces)
 
 

@@ -27,6 +27,25 @@ class DriveIngestRequest(BaseModel):
     event_id: str = "default"
 
 
+class DriveJobStatusResponse(BaseModel):
+    job_id: str
+    event_id: str
+    status: Literal["running", "completed", "failed"]
+    total_files: int = 0
+    processed_files: int = 0
+    current_file: str = ""
+    new: int = 0
+    skipped: int = 0
+    skipped_non_images: int = 0
+    no_faces: int = 0
+    failed: int = 0
+    faces_detected: int = 0
+    identities: int = 0
+    duration_sec: float = 0.0
+    errors: list[str] = []
+    error: Optional[str] = None
+
+
 class MatchOut(BaseModel):
     face_id: uuid.UUID
     identity_id: Optional[uuid.UUID]
