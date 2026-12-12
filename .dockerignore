@@ -1,0 +1,11 @@
+.git
+.github
+.venv
+.env
+.pytest_cache
+__pycache__
+*.pyc
+sample_data/photos/*
+!sample_data/photos/.gitkeep
+tests
+docs/evaluation.md

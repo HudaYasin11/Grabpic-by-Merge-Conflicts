@@ -63,6 +63,12 @@ Import `docs/grabpic.postman_collection.json` into Postman (variable `{{baseUrl}
 
 Calibrate thresholds with `make evaluate` (needs `sample_data/ground_truth.csv`, or run `python -m scripts.evaluate --synthetic` for a synthetic baseline).
 
+## Deploy on Railway
+The repo includes [Dockerfile](Dockerfile), [.dockerignore](.dockerignore), and [railway.toml](railway.toml) so Railway installs C++/OpenCV system deps, bakes the `buffalo_l` model into the image, runs `alembic upgrade head`, and starts `uvicorn` on `$PORT`:
+1. Push to GitHub and create a Railway service from the repo.
+2. Set `DATABASE_URL` (`postgresql+psycopg://...`), `ADMIN_API_KEY`, `SIGNING_SECRET`, `EMBEDDING_KEY`, and `MAX_UPLOAD_MB=20` in Railway Variables.
+3. Attach a Railway Volume at `/data/photos` (`PHOTOS_DIR=/data/photos`) **or** set `STORAGE_BACKEND=s3` (with `S3_BUCKET`, `S3_ENDPOINT_URL`, `S3_REGION`, and `boto3`).
+
 ## Tests
 With a PostgreSQL + `pgvector` database available: `TEST_DATABASE_URL=... pytest -q` (or `make test`).
 Tests use a deterministic fake face engine (`tests/fake_engine.py`) and cover ingestion, quality gates, constrained clustering,
