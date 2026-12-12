@@ -47,7 +47,11 @@ class FaceEngine:
         from insightface.app import FaceAnalysis
 
         s = get_settings()
-        self._app = FaceAnalysis(name=s.model_name, providers=["CPUExecutionProvider"])
+        self._app = FaceAnalysis(
+            name=s.model_name,
+            allowed_modules=["detection", "recognition"],
+            providers=["CPUExecutionProvider"],
+        )
         self._app.prepare(ctx_id=-1, det_size=(s.det_size, s.det_size))
         self.loaded = True
         log.info("InsightFace model %s loaded", s.model_name)
