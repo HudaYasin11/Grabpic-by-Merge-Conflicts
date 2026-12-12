@@ -10,7 +10,7 @@ from app.core.security import rate_limit, require_admin, validate_event_id
 from app.db.session import get_db
 from app.schemas import ClusterResponse, DriveIngestRequest, IngestResponse
 from app.services.cluster import rebuild_identities
-from app.services.drive_ingest import DriveImportError, fetch_drive_items
+from app.services.drive_ingest import DriveImportError, fetch_drive_bundle
 from app.services.face_engine import get_engine
 from app.services.ingest import ingest_folder, ingest_items, unpack_uploaded_items
 from app.storage.local import get_storage
@@ -74,6 +74,7 @@ async def ingest_upload(
         raise HTTPException(422, "No supported .jpg, .jpeg, .png, or .zip images found in upload")
 
     stats = await run_in_threadpool(ingest_items, db, engine, storage, items, settings, ev)
+    stats.skipped_non_images = max(0, len(raw_items) - len(items)) if not any(n.lower().endswith(".zip") for n, _ in raw_items) else 0
     return IngestResponse(**stats.__dict__)
 
 
@@ -82,7 +83,7 @@ async def ingest_upload(
     response_model=IngestResponse,
     summary="Import and ingest photos from a public Google Drive link",
     description="Fetches .jpg/.jpeg/.png or .zip files from a public Google Drive folder or file URL "
-                "('Anyone with the link'), saves them to storage under `event_id`, and ingests faces.",
+                "('Anyone with the link'), skipping videos, sorting images, saving them under `event_id`, and ingesting faces.",
     dependencies=[Depends(require_admin), Depends(rate_limit("ingest"))],
 )
 async def ingest_drive(
@@ -95,14 +96,14 @@ async def ingest_drive(
     ev = validate_event_id(payload.event_id)
     max_bytes = settings.max_upload_mb * 1024 * 1024
     try:
-        raw_items = await run_in_threadpool(
-            fetch_drive_items,
+        bundle = await run_in_threadpool(
+            fetch_drive_bundle,
             payload.url,
             settings.google_drive_api_key,
             max_bytes,
             settings.max_ingest_files,
         )
-        items = await run_in_threadpool(unpack_uploaded_items, raw_items, max_bytes, settings.max_ingest_files)
+        items = await run_in_threadpool(unpack_uploaded_items, bundle.items, max_bytes, settings.max_ingest_files)
     except (DriveImportError, ValueError, zipfile.BadZipFile) as exc:
         raise HTTPException(422, str(exc))
     except httpx.HTTPError as exc:
@@ -112,6 +113,7 @@ async def ingest_drive(
         raise HTTPException(422, "No supported .jpg, .jpeg, .png, or .zip images found at Drive link")
 
     stats = await run_in_threadpool(ingest_items, db, engine, storage, items, settings, ev)
+    stats.skipped_non_images = bundle.skipped_non_images
     return IngestResponse(**stats.__dict__)
 
 

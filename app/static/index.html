@@ -381,13 +381,16 @@ async function collectDroppedFiles(dataTransfer) {
 }
 
 async function uploadEntries(entries) {
-  const valid = entries.filter(e => ALLOWED_EXT.test(e.file.name));
+  const valid = entries
+    .filter(e => ALLOWED_EXT.test(e.file.name))
+    .sort((a, b) => (a.rel || a.file.name).localeCompare(b.rel || b.file.name));
+  const ignored = entries.length - valid.length;
   if (!valid.length) {
     return sayIngest('No supported .jpg, .jpeg, .png, or .zip files selected.', '#e74c3c');
   }
   const evId = currentEventId();
   const BATCH = 15;
-  const totals = { new: 0, skipped: 0, no_faces: 0, failed: 0, faces_detected: 0, identities: 0 };
+  const totals = { new: 0, skipped: 0, skipped_non_images: ignored, no_faces: 0, failed: 0, faces_detected: 0, identities: 0 };
 
   for (let i = 0; i < valid.length; i += BATCH) {
     const slice = valid.slice(i, i + BATCH);
@@ -401,6 +404,7 @@ async function uploadEntries(entries) {
       if (!r.ok) return sayIngest(body.detail || 'Upload ingest failed', '#e74c3c');
       totals.new += body.new;
       totals.skipped += body.skipped;
+      totals.skipped_non_images += (body.skipped_non_images || 0);
       totals.no_faces += body.no_faces;
       totals.failed += body.failed;
       totals.faces_detected += body.faces_detected;
@@ -413,6 +417,7 @@ async function uploadEntries(entries) {
   sayIngest(
     `Ingested into "${evId}": ${totals.new} new, ${totals.skipped} skipped, ` +
     `${totals.faces_detected} face(s), ${totals.identities} identity/ies` +
+    (totals.skipped_non_images ? `, ${totals.skipped_non_images} video/non-image file(s) ignored` : '') +
     (totals.failed ? `, ${totals.failed} failed` : ''),
     totals.failed ? '#e67e22' : '#2ecc71'
   );
@@ -453,6 +458,7 @@ $('driveBtn').addEventListener('click', async () => {
     sayIngest(
       `Imported into "${evId}": ${body.new} new, ${body.skipped} skipped, ` +
       `${body.faces_detected} face(s), ${body.identities} identity/ies` +
+      (body.skipped_non_images ? `, ${body.skipped_non_images} video/non-image file(s) ignored` : '') +
       (body.failed ? `, ${body.failed} failed` : ''),
       body.failed ? '#e67e22' : '#2ecc71'
     );

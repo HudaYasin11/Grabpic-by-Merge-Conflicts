@@ -116,15 +116,20 @@ def test_upload_ingest_and_drive_ingest_endpoints(client, photos, monkeypatch):
 
     # Drive ingest mocked fetcher
     import app.api.ingest as ingest_api
+    from app.services.drive_ingest import DriveFetchResult
 
     monkeypatch.setattr(
         ingest_api,
-        "fetch_drive_items",
-        lambda url, api_key, max_b, max_f: [("drive_bob.jpg", photo({"person": "bob"}))],
+        "fetch_drive_bundle",
+        lambda url, api_key, max_b, max_f: DriveFetchResult(
+            items=[("drive_bob.jpg", photo({"person": "bob"}))],
+            skipped_non_images=2,
+        ),
     )
     dr = client.post(
         "/ingest/drive",
         json={"url": "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp", "event_id": "gala"},
     )
     assert dr.status_code == 200 and dr.json()["new"] == 1 and dr.json()["identities"] == 2
+    assert dr.json()["skipped_non_images"] == 2
     assert (photos / "gala" / "drive_bob.jpg").exists()

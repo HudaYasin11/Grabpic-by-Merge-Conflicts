@@ -52,7 +52,7 @@ Import `docs/grabpic.postman_collection.json` into Postman (variable `{{baseUrl}
 | `MIN_DET_SCORE` / `MIN_FACE_PX` | `0.50` / `40` | Detection quality gates (enforced at both ingest and search) |
 | `DET_SIZE` | `1280` | Detector input size |
 | `TOP_K` | `50` | ANN candidates per search |
-| `MAX_UPLOAD_MB` | `10` | Selfie size limit (413 above) |
+| `MAX_UPLOAD_MB` | `20` | Per-image size limit in MB (413 above) |
 | `ADMIN_API_KEY` | `""` | Protects `/ingest`, `/cluster/rebuild`, `DELETE /faces/{id}` |
 | `SIGNING_SECRET` | `""` | Enables HMAC-signed image URLs (`?token=...`, TTL `URL_TTL_SEC`) |
 | `EMBEDDING_KEY` | `""` | Protects stored embeddings (keyed orthogonal transform + `embedding_enc`) |

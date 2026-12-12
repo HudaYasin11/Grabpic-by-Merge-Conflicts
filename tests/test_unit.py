@@ -20,7 +20,7 @@ from app.core.security import (
 )
 from app.main import app
 from app.services.cluster import _exact_constrained_cluster, _scalable_constrained_cluster
-from app.services.drive_ingest import DriveImportError, fetch_drive_items, parse_drive_url
+from app.services.drive_ingest import DriveImportError, fetch_drive_bundle, fetch_drive_items, parse_drive_url
 from app.services.ingest import sanitize_rel_path, unpack_uploaded_items
 from app.storage.local import LocalStorage
 from tests.fake_engine import person_vec, vec_with_cos
@@ -155,30 +155,63 @@ def test_drive_url_parser_and_ssrf_guard():
 
 
 def test_drive_fetcher_public_folder_and_file():
-    folder_html = """
+    root_html = """
     <html><body>
-      <a href="https://drive.google.com/file/d/1FileIdOne12345/view">
-        <div class="flip-entry-title">alice.jpg</div>
+      <a href="https://drive.google.com/drive/folders/1SubFolder123456">
+        <div class="flip-entry-title">Day1</div>
+      </a>
+      <a href="https://drive.google.com/file/d/1FileIdZebra1234/view">
+        <div class="flip-entry-title">zebra.jpg</div>
+      </a>
+      <a href="https://drive.google.com/file/d/1FileIdVideo1234/view">
+        <div class="flip-entry-title">highlight.mp4</div>
       </a>
       <a href="https://drive.google.com/file/d/1FileIdTwo12345/view">
         <div class="flip-entry-title">readme.txt</div>
       </a>
     </body></html>
     """
+    sub_html = """
+    <html><body>
+      <a href="https://drive.google.com/file/d/1FileIdAlpha1234/view">
+        <div class="flip-entry-title">alpha.png</div>
+      </a>
+      <a href="https://drive.google.com/file/d/1FileIdClip12345/view">
+        <div class="flip-entry-title">clip.MOV</div>
+      </a>
+    </body></html>
+    """
+
+    requested_ids: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if "embeddedfolderview" in str(request.url):
-            return httpx.Response(200, text=folder_html, headers={"content-type": "text/html"})
-        if "1FileIdOne12345" in str(request.url):
-            return httpx.Response(200, content=b"fake-jpeg-bytes", headers={"content-type": "image/jpeg"})
+        u = str(request.url)
+        if "embeddedfolderview?id=1FolderId12345" in u:
+            return httpx.Response(200, text=root_html, headers={"content-type": "text/html"})
+        if "embeddedfolderview?id=1SubFolder123456" in u:
+            return httpx.Response(200, text=sub_html, headers={"content-type": "text/html"})
+        if "1FileIdZebra1234" in u:
+            requested_ids.append("zebra")
+            return httpx.Response(200, content=b"zebra-jpeg", headers={"content-type": "image/jpeg"})
+        if "1FileIdAlpha1234" in u:
+            requested_ids.append("alpha")
+            return httpx.Response(200, content=b"alpha-png", headers={"content-type": "image/png"})
+        if "1FileIdSingleVid1" in u:
+            return httpx.Response(200, content=b"video-bytes", headers={"content-type": "video/mp4"})
         return httpx.Response(404)
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        items = fetch_drive_items("https://drive.google.com/drive/folders/1FolderId12345", client=client)
-        assert items == [("alice.jpg", b"fake-jpeg-bytes")]
+        bundle = fetch_drive_bundle("https://drive.google.com/drive/folders/1FolderId12345", client=client)
+        # Sorted alphabetically across root + subfolder; highlight.mp4, clip.MOV, readme.txt never downloaded
+        assert bundle.items == [("Day1/alpha.png", b"alpha-png"), ("zebra.jpg", b"zebra-jpeg")]
+        assert bundle.skipped_non_images == 3
+        assert requested_ids == ["alpha", "zebra"]
 
-        single = fetch_drive_items("https://drive.google.com/file/d/1FileIdOne12345/view", client=client)
-        assert single == [("1FileIdOne12345.jpg", b"fake-jpeg-bytes")]
+        single = fetch_drive_items("https://drive.google.com/file/d/1FileIdZebra1234/view", client=client)
+        assert single == [("1FileIdZebra1234.jpg", b"zebra-jpeg")]
+
+        with pytest.raises(DriveImportError):
+            fetch_drive_bundle("https://drive.google.com/file/d/1FileIdSingleVid1/view", client=client)
 
     # Redirect to accounts.google.com signals private link
     def private_handler(request: httpx.Request) -> httpx.Response:
@@ -191,3 +224,11 @@ def test_drive_fetcher_public_folder_and_file():
     with httpx.Client(transport=httpx.MockTransport(private_handler)) as client:
         with pytest.raises(DriveImportError):
             fetch_drive_items("https://drive.google.com/drive/folders/1FolderId12345", client=client)
+
+
+def test_default_20mb_upload_limit():
+    s = Settings()
+    assert s.max_upload_mb == 20
+    big_16mb = b"\xff\xd8\xff" + b"0" * (16 * 1024 * 1024)
+    items = unpack_uploaded_items([("large_photo.jpg", big_16mb)], s.max_upload_mb * 1024 * 1024, s.max_ingest_files)
+    assert len(items) == 1 and len(items[0][1]) == len(big_16mb)

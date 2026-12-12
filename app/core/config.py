@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     min_face_px: int = 40
     det_size: int = 1280
     top_k: int = 50
-    max_upload_mb: int = 10
+    max_upload_mb: int = 20
     model_name: str = "buffalo_l"
 
     # Security & rate limiting

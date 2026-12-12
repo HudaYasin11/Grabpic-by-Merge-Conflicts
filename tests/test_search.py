@@ -79,7 +79,7 @@ def test_non_image_upload_422(client):
 
 
 def test_oversize_413(client):
-    assert search(client, b"x" * (10 * 1024 * 1024 + 1)).status_code == 413
+    assert search(client, b"x" * (20 * 1024 * 1024 + 1)).status_code == 413
 
 
 def test_empty_upload_422(client):

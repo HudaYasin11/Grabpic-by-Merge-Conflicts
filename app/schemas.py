@@ -8,6 +8,7 @@ class IngestResponse(BaseModel):
     event_id: str = "default"
     new: int
     skipped: int
+    skipped_non_images: int = 0
     no_faces: int
     failed: int
     faces_detected: int

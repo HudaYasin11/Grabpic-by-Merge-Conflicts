@@ -25,6 +25,7 @@ class IngestStats:
     event_id: str = "default"
     new: int = 0
     skipped: int = 0
+    skipped_non_images: int = 0
     no_faces: int = 0
     failed: int = 0
     faces_detected: int = 0
@@ -78,6 +79,7 @@ def unpack_uploaded_items(
             if len(out) >= max_files:
                 raise ValueError(f"Too many files (limit {max_files})")
             out.append((safe, data))
+    out.sort(key=lambda item: item[0].lower())
     return out
 
 

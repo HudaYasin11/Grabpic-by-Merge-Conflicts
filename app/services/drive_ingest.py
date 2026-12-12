@@ -1,5 +1,7 @@
-"""Google Drive public folder/file importer with strict host SSRF guards."""
+"""Google Drive public folder/file importer with video filtering, sorting, and SSRF guards."""
 import re
+from collections import deque
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
 from typing import Literal
@@ -10,6 +12,10 @@ import httpx
 ALLOWED_DRIVE_HOSTS = {"drive.google.com", "docs.google.com", "drive.usercontent.google.com"}
 ALLOWED_REDIRECT_SUFFIXES = (".google.com", ".googleusercontent.com")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".zip"}
+VIDEO_EXTS = {
+    ".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".wmv", ".flv", ".3gp", ".mts", ".m2ts", ".ts", ".mpg", ".mpeg",
+}
+ALLOWED_MIME_PREFIXES = ("image/jpeg", "image/jpg", "image/png", "application/zip", "application/x-zip-compressed")
 
 _FOLDER_RE = re.compile(r"/drive(?:/u/\d+)?/folders/([A-Za-z0-9_-]{10,})")
 _FILE_RE = re.compile(r"/file/d/([A-Za-z0-9_-]{10,})")
@@ -18,6 +24,16 @@ _ID_PARAM_RE = re.compile(r"^[A-Za-z0-9_-]{10,}$")
 
 class DriveImportError(ValueError):
     """Raised when a Google Drive link is invalid, private, or returns unsupported content."""
+
+
+class _SkipNonImage(Exception):
+    """Internal signal to skip a non-image (e.g. video) without aborting a folder import."""
+
+
+@dataclass
+class DriveFetchResult:
+    items: list[tuple[str, bytes]]
+    skipped_non_images: int = 0
 
 
 def parse_drive_url(url: str) -> tuple[Literal["folder", "file"], str]:
@@ -53,11 +69,13 @@ def _validate_response_origin(resp: httpx.Response) -> None:
 
 
 class _EmbeddedFolderParser(HTMLParser):
-    """Extract (file_id, filename) pairs from Google Drive embeddedfolderview HTML."""
+    """Extract file and subfolder entries from Google Drive embeddedfolderview HTML."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.entries: list[tuple[str, str]] = []
+        self.files: list[tuple[str, str]] = []
+        self.folders: list[tuple[str, str]] = []
+        self._cur_kind: Literal["file", "folder"] | None = None
         self._cur_id: str | None = None
         self._in_title = False
         self._title_buf: list[str] = []
@@ -66,9 +84,15 @@ class _EmbeddedFolderParser(HTMLParser):
         attr_map = dict(attrs)
         if tag == "a":
             href = attr_map.get("href") or ""
-            m = _FILE_RE.search(href)
-            if m:
-                self._cur_id = m.group(1)
+            m_file = _FILE_RE.search(href)
+            if m_file:
+                self._cur_kind = "file"
+                self._cur_id = m_file.group(1)
+                return
+            m_folder = _FOLDER_RE.search(href)
+            if m_folder:
+                self._cur_kind = "folder"
+                self._cur_id = m_folder.group(1)
         elif tag == "div" and "flip-entry-title" in (attr_map.get("class") or ""):
             self._in_title = True
             self._title_buf = []
@@ -82,8 +106,12 @@ class _EmbeddedFolderParser(HTMLParser):
             self._in_title = False
             title = "".join(self._title_buf).strip()
             if self._cur_id and title:
-                self.entries.append((self._cur_id, title))
+                if self._cur_kind == "folder":
+                    self.folders.append((self._cur_id, title))
+                elif self._cur_kind == "file":
+                    self.files.append((self._cur_id, title))
             self._cur_id = None
+            self._cur_kind = None
 
 
 def _filename_from_response(resp: httpx.Response, fallback_id: str) -> str:
@@ -92,8 +120,48 @@ def _filename_from_response(resp: httpx.Response, fallback_id: str) -> str:
     if m:
         return PurePosixPath(m.group(1).strip()).name
     ct = resp.headers.get("content-type", "").split(";")[0].strip().lower()
-    ext_map = {"image/jpeg": ".jpg", "image/png": ".png", "application/zip": ".zip"}
+    ext_map = {"image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png", "application/zip": ".zip"}
     return f"{fallback_id}{ext_map.get(ct, '.jpg')}"
+
+
+def _ensure_supported_ext(name: str, ct: str, data: bytes) -> str:
+    if PurePosixPath(name).suffix.lower() in IMAGE_EXTS:
+        return name
+    if ct in ("image/jpeg", "image/jpg") or data.startswith(b"\xff\xd8\xff"):
+        return f"{name}.jpg"
+    if ct == "image/png" or data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return f"{name}.png"
+    if ct in ("application/zip", "application/x-zip-compressed") or data.startswith(b"PK\x03\x04"):
+        return f"{name}.zip"
+    raise _SkipNonImage(f"Unsupported file type: {name} ({ct or 'unknown'})")
+
+
+def _stream_download(
+    client: httpx.Client,
+    url: str,
+    max_bytes: int,
+    suggested_name: str | None,
+    file_id: str,
+) -> tuple[str, bytes, str]:
+    with client.stream("GET", url) as resp:
+        _validate_response_origin(resp)
+        if resp.status_code in (401, 403):
+            raise DriveImportError("Google Drive file is private. Set sharing to 'Anyone with the link'.")
+        resp.raise_for_status()
+
+        ct = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+        if ct.startswith("video/") or ct.startswith("audio/"):
+            raise _SkipNonImage(f"Skipped media file ({ct})")
+
+        cl = resp.headers.get("content-length")
+        if cl and cl.isdigit() and int(cl) > max_bytes:
+            raise DriveImportError(f"Drive file {suggested_name or file_id} exceeds size limit")
+
+        data = resp.read()
+        if len(data) > max_bytes:
+            raise DriveImportError(f"Drive file {suggested_name or file_id} exceeds size limit")
+        name = suggested_name or _filename_from_response(resp, file_id)
+        return name, data, ct
 
 
 def _download_drive_file(
@@ -108,113 +176,163 @@ def _download_drive_file(
     else:
         url = f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
 
-    resp = client.get(url)
-    _validate_response_origin(resp)
-    if resp.status_code in (401, 403):
-        raise DriveImportError("Google Drive file is private. Set sharing to 'Anyone with the link'.")
-    resp.raise_for_status()
-
-    ct = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+    name, data, ct = _stream_download(client, url, max_bytes, suggested_name, file_id)
     if ct == "text/html":
-        # Fallback once to uc?export=download if usercontent returned confirmation HTML
-        m_confirm = re.search(r'confirm=([0-9A-Za-z_-]+)', resp.text)
+        html = data.decode("utf-8", errors="ignore")
+        m_confirm = re.search(r"confirm=([0-9A-Za-z_-]+)", html)
         token = m_confirm.group(1) if m_confirm else "t"
-        resp = client.get(f"https://drive.google.com/uc?export=download&confirm={token}&id={file_id}")
-        _validate_response_origin(resp)
-        resp.raise_for_status()
-        ct = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+        fallback_url = f"https://drive.google.com/uc?export=download&confirm={token}&id={file_id}"
+        name, data, ct = _stream_download(client, fallback_url, max_bytes, suggested_name, file_id)
         if ct == "text/html":
             raise DriveImportError(f"Could not download Drive file {file_id}; ensure it is publicly shared.")
 
-    data = resp.content
-    if len(data) > max_bytes:
-        raise DriveImportError(f"Drive file {suggested_name or file_id} exceeds size limit")
-    name = suggested_name or _filename_from_response(resp, file_id)
+    name = _ensure_supported_ext(name, ct, data)
     return name, data
+
+
+def _is_candidate_entry(name: str, mime_type: str = "") -> bool:
+    ext = PurePosixPath(name).suffix.lower()
+    if ext in VIDEO_EXTS or mime_type.startswith("video/") or mime_type.startswith("audio/"):
+        return False
+    if ext in IMAGE_EXTS:
+        return True
+    if mime_type in ALLOWED_MIME_PREFIXES:
+        return True
+    return False
 
 
 def _list_folder_entries(
     client: httpx.Client,
-    folder_id: str,
+    root_folder_id: str,
     api_key: str,
     max_files: int,
-) -> list[tuple[str, str]]:
-    if api_key:
-        entries: list[tuple[str, str]] = []
-        page_token: str | None = None
-        while len(entries) < max_files:
-            params = {
-                "q": f"'{folder_id}' in parents and trashed = false",
-                "fields": "nextPageToken,files(id,name,mimeType)",
-                "pageSize": min(100, max_files - len(entries)),
-                "key": api_key,
-            }
-            if page_token:
-                params["pageToken"] = page_token
-            resp = client.get("https://www.googleapis.com/drive/v3/files", params=params)
+    max_folders: int = 50,
+) -> tuple[list[tuple[str, str]], int]:
+    """Recursively collect and sort image/ZIP entries inside a Drive folder, skipping videos."""
+    entries: list[tuple[str, str]] = []
+    skipped_non_images = 0
+    seen_files: set[str] = set()
+    visited_folders: set[str] = {root_folder_id}
+    queue: deque[tuple[str, str]] = deque([(root_folder_id, "")])
+
+    while queue and len(entries) < max_files and len(visited_folders) <= max_folders:
+        folder_id, prefix = queue.popleft()
+        if api_key:
+            page_token: str | None = None
+            while len(entries) < max_files:
+                params = {
+                    "q": f"'{folder_id}' in parents and trashed = false",
+                    "fields": "nextPageToken,files(id,name,mimeType)",
+                    "pageSize": min(100, max_files - len(entries)),
+                    "key": api_key,
+                }
+                if page_token:
+                    params["pageToken"] = page_token
+                resp = client.get("https://www.googleapis.com/drive/v3/files", params=params)
+                _validate_response_origin(resp)
+                if resp.status_code in (401, 403, 404):
+                    raise DriveImportError("Google Drive folder is inaccessible or private.")
+                resp.raise_for_status()
+                body = resp.json()
+                for item in body.get("files", []):
+                    fid = item["id"]
+                    name = item.get("name", "")
+                    mime = (item.get("mimeType") or "").lower()
+                    rel = f"{prefix}/{name}" if prefix else name
+                    if mime == "application/vnd.google-apps.folder":
+                        if fid not in visited_folders and len(visited_folders) < max_folders:
+                            visited_folders.add(fid)
+                            queue.append((fid, rel))
+                        continue
+                    if fid in seen_files:
+                        continue
+                    seen_files.add(fid)
+                    if _is_candidate_entry(name, mime):
+                        entries.append((fid, rel))
+                        if len(entries) >= max_files:
+                            break
+                    else:
+                        skipped_non_images += 1
+                page_token = body.get("nextPageToken")
+                if not page_token:
+                    break
+        else:
+            resp = client.get(f"https://drive.google.com/embeddedfolderview?id={folder_id}#list")
             _validate_response_origin(resp)
             if resp.status_code in (401, 403, 404):
-                raise DriveImportError("Google Drive folder is inaccessible or private.")
+                raise DriveImportError("Google Drive folder is inaccessible. Share it as 'Anyone with the link'.")
             resp.raise_for_status()
-            body = resp.json()
-            for item in body.get("files", []):
-                name = item.get("name", "")
-                if PurePosixPath(name).suffix.lower() in IMAGE_EXTS:
-                    entries.append((item["id"], name))
-            page_token = body.get("nextPageToken")
-            if not page_token:
-                break
-        return entries
+            parser = _EmbeddedFolderParser()
+            parser.feed(resp.text)
 
-    resp = client.get(f"https://drive.google.com/embeddedfolderview?id={folder_id}#list")
-    _validate_response_origin(resp)
-    if resp.status_code in (401, 403, 404):
-        raise DriveImportError("Google Drive folder is inaccessible. Share it as 'Anyone with the link'.")
-    resp.raise_for_status()
-    parser = _EmbeddedFolderParser()
-    parser.feed(resp.text)
-    seen: set[str] = set()
-    out: list[tuple[str, str]] = []
-    for fid, name in parser.entries:
-        if fid in seen:
-            continue
-        seen.add(fid)
-        if PurePosixPath(name).suffix.lower() in IMAGE_EXTS:
-            out.append((fid, name))
-        if len(out) >= max_files:
-            break
-    return out
+            for sub_id, sub_name in parser.folders:
+                if sub_id not in visited_folders and len(visited_folders) < max_folders:
+                    visited_folders.add(sub_id)
+                    sub_prefix = f"{prefix}/{sub_name}" if prefix else sub_name
+                    queue.append((sub_id, sub_prefix))
+
+            for fid, name in parser.files:
+                if fid in seen_files:
+                    continue
+                seen_files.add(fid)
+                rel = f"{prefix}/{name}" if prefix else name
+                if _is_candidate_entry(name):
+                    entries.append((fid, rel))
+                    if len(entries) >= max_files:
+                        break
+                else:
+                    skipped_non_images += 1
+
+    entries.sort(key=lambda item: (item[1].lower(), item[0]))
+    return entries, skipped_non_images
 
 
-def fetch_drive_items(
+def fetch_drive_bundle(
     url: str,
     api_key: str = "",
-    max_file_bytes: int = 10 * 1024 * 1024,
+    max_file_bytes: int = 20 * 1024 * 1024,
     max_files: int = 200,
     client: httpx.Client | None = None,
-) -> list[tuple[str, bytes]]:
-    """Fetch supported images (or ZIP archives) from a public Google Drive folder or file URL."""
+) -> DriveFetchResult:
+    """Fetch sorted images (or ZIP archives) from a public Google Drive folder/file URL, skipping videos."""
     kind, target_id = parse_drive_url(url)
     owns_client = client is None
     http = client or httpx.Client(timeout=30.0, follow_redirects=True)
     try:
         if kind == "file":
-            # Allow a single shared ZIP archive up to 10x single-image limit (bounded)
-            name, data = _download_drive_file(http, target_id, None, max_file_bytes * 10, api_key=api_key)
-            return [(name, data)]
+            try:
+                name, data = _download_drive_file(http, target_id, None, max_file_bytes * 10, api_key=api_key)
+            except _SkipNonImage as exc:
+                raise DriveImportError(f"Drive link is not an image or ZIP archive ({exc}).") from exc
+            return DriveFetchResult(items=[(name, data)], skipped_non_images=0)
 
-        entries = _list_folder_entries(http, target_id, api_key=api_key, max_files=max_files)
+        entries, skipped_non_images = _list_folder_entries(http, target_id, api_key=api_key, max_files=max_files)
         if not entries:
+            extra = f" (ignored {skipped_non_images} video/non-image file(s))" if skipped_non_images else ""
             raise DriveImportError(
-                "No .jpg, .jpeg, .png, or .zip files found in this Google Drive folder "
-                "(or the folder is private)."
+                f"No .jpg, .jpeg, .png, or .zip files found in this Google Drive folder{extra}."
             )
         items: list[tuple[str, bytes]] = []
-        for fid, name in entries:
-            limit = max_file_bytes * 10 if name.lower().endswith(".zip") else max_file_bytes
-            dl_name, data = _download_drive_file(http, fid, name, limit, api_key=api_key)
-            items.append((dl_name, data))
-        return items
+        for fid, rel in entries:
+            limit = max_file_bytes * 10 if rel.lower().endswith(".zip") else max_file_bytes
+            try:
+                dl_name, data = _download_drive_file(http, fid, rel, limit, api_key=api_key)
+                items.append((dl_name, data))
+            except _SkipNonImage:
+                skipped_non_images += 1
+        items.sort(key=lambda item: item[0].lower())
+        return DriveFetchResult(items=items, skipped_non_images=skipped_non_images)
     finally:
         if owns_client:
             http.close()
+
+
+def fetch_drive_items(
+    url: str,
+    api_key: str = "",
+    max_file_bytes: int = 20 * 1024 * 1024,
+    max_files: int = 200,
+    client: httpx.Client | None = None,
+) -> list[tuple[str, bytes]]:
+    """Convenience wrapper returning only the sorted (path, bytes) pairs."""
+    return fetch_drive_bundle(url, api_key=api_key, max_file_bytes=max_file_bytes, max_files=max_files, client=client).items
