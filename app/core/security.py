@@ -106,13 +106,20 @@ class SlidingWindowRateLimiter:
 rate_limiter = SlidingWindowRateLimiter()
 
 
+def _client_ip(request: Request) -> str:
+    xff = request.headers.get("X-Forwarded-For", "")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 def rate_limit(bucket: str, limit_attr: str = "rate_limit_per_min"):
     """FastAPI dependency enforcing per-IP sliding-window rate limits."""
     def _dep(request: Request, settings: Settings = Depends(get_settings)) -> None:
         limit = int(getattr(settings, limit_attr, 0))
         if limit <= 0:
             return
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = _client_ip(request)
         ok, retry_after = rate_limiter.check(f"{bucket}:{client_ip}", limit)
         if not ok:
             raise HTTPException(

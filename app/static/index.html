@@ -225,6 +225,10 @@ function dedupeMatches(matches) {
   return Array.from(byId.values()).sort((a, b) => b.confidence - a.confidence);
 }
 
+function thumbUrl(url) {
+  return url + (url.includes('?') ? '&' : '?') + 'thumb=1';
+}
+
 function renderNextPage() {
   const next = allPhotos.slice(renderedCount, renderedCount + PAGE_SIZE);
   next.forEach((p, offset) => {
@@ -234,7 +238,7 @@ function renderNextPage() {
     t.onclick = () => openLightbox(idx);
     const img = document.createElement('img');
     img.loading = 'lazy';
-    img.src = p.url;
+    img.src = thumbUrl(p.url);
     img.alt = 'Matched event photo';
     const b = document.createElement('span');
     b.className = 'badge';

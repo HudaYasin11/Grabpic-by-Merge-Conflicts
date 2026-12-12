@@ -245,11 +245,21 @@ def test_default_20mb_upload_limit():
 
 def test_downscale_for_inference_and_streaming_plan():
     from PIL import Image as PILImage
+    import io
+    import uuid
+    from app.api.images import _get_or_make_thumb
 
     big = PILImage.new("RGB", (4000, 3000))
     scaled, scale = _downscale_for_inference(big, 1280)
     assert scaled.size == (1280, 960)
     assert round(1280 / scale) == 4000 and round(960 / scale) == 3000
+
+    buf = io.BytesIO()
+    PILImage.new("RGB", (1200, 900), color="red").save(buf, format="JPEG")
+    tp = _get_or_make_thumb(uuid.uuid4(), None, buf.getvalue())
+    assert tp.is_file()
+    with PILImage.open(tp) as th:
+        assert max(th.size) <= 480
 
     html = '<a href="https://drive.google.com/file/d/1FileA123456789/view"><div class="flip-entry-title">a.jpg</div></a>'
     def handler(request: httpx.Request) -> httpx.Response:

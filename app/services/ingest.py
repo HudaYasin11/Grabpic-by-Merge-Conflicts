@@ -6,7 +6,7 @@ import time
 import uuid
 import zipfile
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Iterable
 
 from sqlalchemy import func, select
@@ -112,6 +112,10 @@ def _ingest_image_bytes(
             select(Image).where(Image.event_id == event_id, Image.sha256 == sha)
         ).scalar_one_or_none()
         if existing is not None and existing.status != "failed":
+            if write_to_storage and storage is not None:
+                local_path = storage.abspath(existing.path, event_id)
+                if local_path is not None and not Path(local_path).is_file():
+                    storage.write(existing.path, data, event_id)
             stats.skipped += 1
             return
         if existing is not None:  # retry previously failed file

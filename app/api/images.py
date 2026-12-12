@@ -1,9 +1,13 @@
 import hmac
 import io
 import mimetypes
+import tempfile
+import threading
 import uuid
 import zipfile
 from pathlib import Path
+
+from PIL import Image as PILImage, ImageOps
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -24,6 +28,25 @@ from app.schemas import EventsResponse, FaceOut, ImageDetail, ImageExportRequest
 from app.storage.local import get_storage
 
 router = APIRouter(tags=["images"])
+_THUMB_SEM = threading.Semaphore(2)
+_THUMB_DIR = Path(tempfile.gettempdir()) / "grabpic_thumbs"
+
+
+def _get_or_make_thumb(image_id: uuid.UUID, src_path: str | None, src_bytes: bytes | None) -> Path:
+    _THUMB_DIR.mkdir(parents=True, exist_ok=True)
+    out = _THUMB_DIR / f"{image_id}.jpg"
+    if out.is_file():
+        return out
+    with _THUMB_SEM:
+        if out.is_file():
+            return out
+        with (PILImage.open(src_path) if src_path else PILImage.open(io.BytesIO(src_bytes or b""))) as im:
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            im.thumbnail((480, 480), PILImage.Resampling.BILINEAR)
+            tmp = out.with_suffix(".tmp")
+            im.save(tmp, format="JPEG", quality=82, optimize=True)
+            tmp.replace(out)
+    return out
 
 
 def _has_admin_key(request: Request, settings: Settings) -> bool:
@@ -84,13 +107,14 @@ def image_detail(
 @router.get(
     "/images/{image_id}/file",
     summary="Stream the original image file",
-    dependencies=[Depends(rate_limit("images"))],
+    dependencies=[Depends(rate_limit("image_files", "image_rate_limit_per_min"))],
 )
 def image_file(
     request: Request,
     image_id: uuid.UUID,
     token: str | None = Query(None),
     event_id: str | None = Query(None),
+    thumb: bool = Query(False),
     db: Session = Depends(get_db),
     storage=Depends(get_storage),
     settings: Settings = Depends(get_settings),
@@ -104,8 +128,16 @@ def image_file(
     try:
         local_path = storage.abspath(img.path, img.event_id)
         if local_path is not None:
+            if not Path(local_path).is_file():
+                raise HTTPException(404, "Image file missing from storage")
+            if thumb:
+                thumb_path = _get_or_make_thumb(img.id, local_path, None)
+                return FileResponse(thumb_path, media_type="image/jpeg")
             return FileResponse(local_path)
         data = storage.read(img.path, img.event_id)
+        if thumb:
+            thumb_path = _get_or_make_thumb(img.id, None, data)
+            return FileResponse(thumb_path, media_type="image/jpeg")
         media_type, _ = mimetypes.guess_type(img.path)
         return Response(content=data, media_type=media_type or "application/octet-stream")
     except (ValueError, FileNotFoundError):

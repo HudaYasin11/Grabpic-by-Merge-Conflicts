@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     embedding_key: str = ""
     rate_limit_per_min: int = 60
     search_rate_limit_per_min: int = 20
+    image_rate_limit_per_min: int = 300
 
     # Clustering safety limit
     max_exact_cluster_faces: int = 5000
